@@ -213,8 +213,8 @@ generate_uuid() {
 generate_x25519_keys() {
     local raw_out priv_key pub_key
     raw_out=$("$XRAY_BIN" x25519 2>/dev/null)
-    priv_key=$(echo "$raw_out" | awk -F: '/^[[:space:]]*Private[[:space:]]*[Kk]ey:/ {gsub(/^[[:space:]]+|[[:space:]]+$/, "", $2); print $2; exit}')
-    pub_key=$(echo "$raw_out" | awk -F: '/^[[:space:]]*(Password|Public[[:space:]]*[Kk]ey):/ {gsub(/^[[:space:]]+|[[:space:]]+$/, "", $2); print $2; exit}')
+    priv_key=$(echo "$raw_out" | awk -F: '/^[[:space:]]*Private[[:space:]]*[Kk]ey[^:]*:/ {gsub(/^[[:space:]]+|[[:space:]]+$/, "", $2); print $2; exit}')
+    pub_key=$(echo "$raw_out" | awk -F: '/^[[:space:]]*(Password|Public[[:space:]]*[Kk]ey)[^:]*:/ {gsub(/^[[:space:]]+|[[:space:]]+$/, "", $2); print $2; exit}')
 
     if [[ -z "$priv_key" || -z "$pub_key" ]]; then
         return 1
