@@ -3,7 +3,7 @@
 # ==========================================
 # Hysteria 2 一键管理脚本 (Bing自签版 + 快捷指令)
 #   - 快捷指令: 输入 hy2 即可呼出菜单
-#   - 特性: 自动放行 UDP 防火墙 / 证书含 SAN / 最小权限运行
+#   - 特性: 自动放行 UDP 防火墙 / 证书含 SAN / 最小权限 / 支持 SOCKS5 落地
 # ==========================================
 
 # 脚本托管地址 (用于生成快捷指令)
@@ -21,6 +21,7 @@ SHORTCUT_BIN="/usr/local/bin/hy2"
 LEGACY_SHORTCUT_BIN="/usr/bin/hy2"
 CONFIG_DIR="/etc/hysteria"
 CONFIG_FILE="${CONFIG_DIR}/config.yaml"
+LANDING_FILE="${CONFIG_DIR}/landing.env"
 CERT_FILE="${CONFIG_DIR}/server.crt"
 KEY_FILE="${CONFIG_DIR}/server.key"
 SERVICE_NAME="hysteria-server"
@@ -56,6 +57,81 @@ get_random_port() {
 # 生成随机密码 (16位字母数字)
 get_random_pass() {
     tr -dc 'A-Za-z0-9' </dev/urandom | head -c 16
+}
+
+# 解析 SOCKS5 落地地址
+parse_socks5_url() {
+    local input="$1"
+    input=$(echo "$input" | sed -E 's/^[[:space:]]+|[[:space:]]+$//g; s|/+$||')
+
+    if [[ ! "$input" =~ ^socks5h?://(.+)$ ]]; then
+        return 1
+    fi
+
+    local rest="${BASH_REMATCH[1]}"
+    local auth_part="" host_port=""
+    local user="" pass="" host="" port=""
+
+    if [[ "$rest" == *@* ]]; then
+        auth_part="${rest%@*}"
+        host_port="${rest##*@}"
+        if [[ "$auth_part" != *:* ]]; then
+            return 1
+        fi
+        user="${auth_part%%:*}"
+        pass="${auth_part#*:}"
+    else
+        host_port="$rest"
+    fi
+
+    if [[ "$host_port" =~ ^\[([^\]]+)\]:([0-9]+)$ ]]; then
+        host="${BASH_REMATCH[1]}"
+        port="${BASH_REMATCH[2]}"
+    elif [[ "$host_port" =~ ^([^:]+):([0-9]+)$ ]]; then
+        host="${BASH_REMATCH[1]}"
+        port="${BASH_REMATCH[2]}"
+    else
+        return 1
+    fi
+
+    if [[ -z "$host" ]] || (( port < 1 || port > 65535 )); then
+        return 1
+    fi
+    if [[ "$user" =~ [\"\'\\[:space:]] ]] || [[ "$pass" =~ [\"\'\\[:space:]] ]] || [[ "$host" =~ [\"\'\\[:space:]] ]]; then
+        return 1
+    fi
+
+    PARSED_SOCKS_URL="socks5://${rest}"
+    PARSED_SOCKS_USER="$user"
+    PARSED_SOCKS_PASS="$pass"
+    PARSED_SOCKS_HOST="$host"
+    PARSED_SOCKS_PORT="$port"
+    return 0
+}
+
+# 加载落地 IP 配置
+load_landing() {
+    SOCKS_URL=""
+    SOCKS_USER=""
+    SOCKS_PASS=""
+    SOCKS_HOST=""
+    SOCKS_PORT=""
+    if [[ -f "$LANDING_FILE" ]]; then
+        # shellcheck disable=SC1090
+        source "$LANDING_FILE"
+    fi
+}
+
+# 保存落地 IP 配置
+save_landing() {
+    mkdir -p "$CONFIG_DIR"
+    cat > "$LANDING_FILE" <<EOF
+SOCKS_URL="$1"
+SOCKS_USER="$2"
+SOCKS_PASS="$3"
+SOCKS_HOST="$4"
+SOCKS_PORT="$5"
+EOF
 }
 
 # 生成自签名证书 (CN + SAN=bing.com)
@@ -113,11 +189,13 @@ apply_permissions() {
         [[ -f "$CERT_FILE" ]] && chmod 644 "$CERT_FILE"
         [[ -f "$KEY_FILE" ]] && chmod 640 "$KEY_FILE"
         [[ -f "$CONFIG_FILE" ]] && chmod 640 "$CONFIG_FILE"
+        [[ -f "$LANDING_FILE" ]] && chmod 600 "$LANDING_FILE"
     else
         chmod 755 "$CONFIG_DIR"
         [[ -f "$CERT_FILE" ]] && chmod 644 "$CERT_FILE"
         [[ -f "$KEY_FILE" ]] && chmod 600 "$KEY_FILE"
         [[ -f "$CONFIG_FILE" ]] && chmod 600 "$CONFIG_FILE"
+        [[ -f "$LANDING_FILE" ]] && chmod 600 "$LANDING_FILE"
     fi
 }
 
@@ -125,6 +203,7 @@ apply_permissions() {
 write_config() {
     local port="$1"
     local password="$2"
+    load_landing
 
     cat > "$CONFIG_FILE" <<EOF
 listen: :$port
@@ -143,6 +222,30 @@ masquerade:
     url: https://bing.com
     rewriteHost: true
 EOF
+
+    if [[ -n "$SOCKS_HOST" && -n "$SOCKS_PORT" ]]; then
+        local addr
+        if [[ "$SOCKS_HOST" == *:* ]]; then
+            addr="[${SOCKS_HOST}]:${SOCKS_PORT}"
+        else
+            addr="${SOCKS_HOST}:${SOCKS_PORT}"
+        fi
+        cat >> "$CONFIG_FILE" <<EOF
+
+outbounds:
+  - name: socks_landing
+    type: socks5
+    socks5:
+      addr: "$addr"
+EOF
+        if [[ -n "$SOCKS_USER" ]]; then
+            cat >> "$CONFIG_FILE" <<EOF
+      username: "$SOCKS_USER"
+      password: "$SOCKS_PASS"
+EOF
+        fi
+    fi
+
     apply_permissions
 }
 
@@ -172,7 +275,11 @@ open_firewall_port() {
 # 创建快捷指令 (hy2)
 create_shortcut() {
     echo -e "${YELLOW}正在创建快捷指令 'hy2'...${PLAIN}"
-    if curl -fsSL --max-time 15 "$SCRIPT_URL" -o "$SHORTCUT_BIN"; then
+    if [[ -f "$0" && "$0" != /dev/fd/* && "$0" != /proc/self/fd/* ]]; then
+        cp -f "$0" "$SHORTCUT_BIN" && chmod +x "$SHORTCUT_BIN"
+        rm -f "$LEGACY_SHORTCUT_BIN"
+        echo -e "${GREEN}快捷指令创建成功！以后输入 hy2 即可管理。${PLAIN}"
+    elif curl -fsSL --max-time 15 "$SCRIPT_URL" -o "$SHORTCUT_BIN"; then
         chmod +x "$SHORTCUT_BIN"
         rm -f "$LEGACY_SHORTCUT_BIN"
         echo -e "${GREEN}快捷指令创建成功！以后输入 hy2 即可管理。${PLAIN}"
@@ -196,11 +303,12 @@ get_config_port() {
     sed -nE 's/^[[:space:]]*listen:[[:space:]]*.*:([0-9]+)[[:space:]]*(#.*)?$/\1/p' "$CONFIG_FILE" | head -n 1
 }
 
-# 从配置文件读取密码
+# 从配置文件读取 auth 下的密码
 get_config_password() {
     awk '
-        /^[[:space:]]*password:[[:space:]]*/ {
-            sub(/^[[:space:]]*password:[[:space:]]*/, "", $0)
+        /^[[:alpha:]_]+:/ { in_auth = ($0 ~ /^auth:[[:space:]]*$/) }
+        in_auth && /^[[:space:]]+password:[[:space:]]*/ {
+            sub(/^[[:space:]]+password:[[:space:]]*/, "", $0)
             sub(/[[:space:]]*$/, "", $0)
             if ((substr($0, 1, 1) == "\"" && substr($0, length($0), 1) == "\"") ||
                 (substr($0, 1, 1) == sprintf("%c", 39) && substr($0, length($0), 1) == sprintf("%c", 39))) {
@@ -265,7 +373,8 @@ show_config() {
         return 1
     fi
 
-    local port password ip display_ip hy2_link status_text
+    load_landing
+    local port password ip display_ip hy2_link status_text landing_text
     port=$(get_config_port)
     password=$(get_config_password)
     ip=$(get_ip)
@@ -277,6 +386,12 @@ show_config() {
         status_text="${RED}未运行${PLAIN}"
     fi
 
+    if [[ -n "$SOCKS_URL" ]]; then
+        landing_text="${GREEN}${SOCKS_URL}${PLAIN}"
+    else
+        landing_text="${YELLOW}直连 (未配置落地 IP)${PLAIN}"
+    fi
+
     echo -e "\n========================================"
     echo -e "       Hysteria 2 配置信息"
     echo -e "========================================"
@@ -285,6 +400,7 @@ show_config() {
     echo -e "端口    : ${GREEN}${port}${PLAIN} (UDP)"
     echo -e "密码    : ${GREEN}${password}${PLAIN}"
     echo -e "SNI     : ${GREEN}bing.com${PLAIN}"
+    echo -e "落地出站: ${landing_text}"
     echo -e "========================================"
 
     hy2_link="hy2://${password}@${display_ip}:${port}/?insecure=1&sni=bing.com#Hysteria2-Bing"
@@ -310,16 +426,9 @@ change_port() {
         return 1
     fi
 
-    NEW_PORT="$new_port" awk '
-        BEGIN { updated = 0 }
-        /^[[:space:]]*listen:[[:space:]]*/ && !updated {
-            print "listen: :" ENVIRON["NEW_PORT"]
-            updated = 1
-            next
-        }
-        { print }
-    ' "$CONFIG_FILE" > "${CONFIG_FILE}.tmp" && mv "${CONFIG_FILE}.tmp" "$CONFIG_FILE"
-    apply_permissions
+    local current_pass
+    current_pass=$(get_config_password)
+    write_config "$new_port" "$current_pass"
     open_firewall_port "$new_port"
 
     if restart_service; then
@@ -344,19 +453,67 @@ change_password() {
         return 1
     fi
 
-    NEW_PASS="$new_pass" awk '
-        BEGIN { updated = 0 }
-        /^[[:space:]]*password:[[:space:]]*/ && !updated {
-            print "  password: \"" ENVIRON["NEW_PASS"] "\""
-            updated = 1
-            next
-        }
-        { print }
-    ' "$CONFIG_FILE" > "${CONFIG_FILE}.tmp" && mv "${CONFIG_FILE}.tmp" "$CONFIG_FILE"
-    apply_permissions
+    local current_port
+    current_port=$(get_config_port)
+    write_config "$current_port" "$new_pass"
 
     if restart_service; then
         echo -e "${GREEN}密码已修改为: $new_pass${PLAIN}"
+        show_config
+    fi
+}
+
+# 设置或清除落地 IP (SOCKS5)
+manage_landing_ip() {
+    if [[ ! -f "$CONFIG_FILE" ]]; then
+        echo -e "${RED}配置文件不存在，请先安装！${PLAIN}"
+        return 1
+    fi
+
+    load_landing
+    echo -e "\n----------------------------------------"
+    if [[ -n "$SOCKS_URL" ]]; then
+        echo -e "当前落地出站: ${GREEN}${SOCKS_URL}${PLAIN}"
+    else
+        echo -e "当前落地出站: ${YELLOW}直连 (未配置落地 IP)${PLAIN}"
+    fi
+    echo -e "----------------------------------------"
+    echo -e "请输入落地 SOCKS5 地址，例如:"
+    echo -e "  ${GREEN}socks5://user:pass@1.2.3.4:1080${PLAIN}"
+    echo -e "  ${GREEN}socks5://1.2.3.4:1080${PLAIN} (无认证)"
+    echo -e "提示: 输入 ${YELLOW}clear${PLAIN} 或 ${YELLOW}0${PLAIN} 恢复默认直连，直接回车取消。"
+
+    local input
+    read -rp "落地地址: " input
+    if [[ -z "$input" ]]; then
+        echo -e "${YELLOW}已取消修改。${PLAIN}"
+        return 0
+    fi
+
+    local current_port current_pass
+    current_port=$(get_config_port)
+    current_pass=$(get_config_password)
+
+    if [[ "$input" == "clear" || "$input" == "0" ]]; then
+        rm -f "$LANDING_FILE"
+        write_config "$current_port" "$current_pass"
+        if restart_service; then
+            echo -e "${GREEN}已清除落地 IP，恢复默认直连并重启 Hysteria 2！${PLAIN}"
+            show_config
+        fi
+        return 0
+    fi
+
+    if ! parse_socks5_url "$input"; then
+        echo -e "${RED}格式无效！请按 socks5://用户名:密码@IP:端口 或 socks5://IP:端口 格式输入。${PLAIN}"
+        return 1
+    fi
+
+    save_landing "$PARSED_SOCKS_URL" "$PARSED_SOCKS_USER" "$PARSED_SOCKS_PASS" "$PARSED_SOCKS_HOST" "$PARSED_SOCKS_PORT"
+    write_config "$current_port" "$current_pass"
+
+    if restart_service; then
+        echo -e "${GREEN}落地 IP 已设置为 ${PARSED_SOCKS_URL} 并自动重启 Hysteria 2！${PLAIN}"
         show_config
     fi
 }
@@ -395,41 +552,49 @@ get_status_banner() {
 menu() {
     while true; do
         clear
+        load_landing
         echo -e "#############################################"
         echo -e "#    Hysteria 2 一键管理脚本 (Bing自签版)   #"
         echo -e "#############################################"
         echo -e " 当前状态: $(get_status_banner)"
+        if [[ -n "$SOCKS_URL" ]]; then
+            echo -e " 落地出站: ${GREEN}${SOCKS_URL}${PLAIN}"
+        else
+            echo -e " 落地出站: ${YELLOW}直连${PLAIN}"
+        fi
         echo -e "---------------------------------------------"
         echo -e " 1. 安装 Hysteria 2"
         echo -e " 2. 查看当前配置 / 分享链接"
         echo -e " 3. 修改端口"
         echo -e " 4. 修改密码"
-        echo -e " 5. 重启服务"
-        echo -e " 6. 卸载 Hysteria 2"
+        echo -e " 5. 设置 / 清除落地 IP (SOCKS5)"
+        echo -e " 6. 重启服务"
+        echo -e " 7. 卸载 Hysteria 2"
         echo -e " 0. 退出"
         echo -e "#############################################"
         echo -e " 提示: 输入 ${GREEN}hy2${PLAIN} 可随时调出此菜单"
         echo -e "#############################################"
 
-        read -rp "请选择 [0-6]: " choice
+        read -rp "请选择 [0-7]: " choice
         case "$choice" in
             1) install_hy2 ;;
             2) show_config ;;
             3) change_port ;;
             4) change_password ;;
-            5)
+            5) manage_landing_ip ;;
+            6)
                 if [[ ! -f "$CONFIG_FILE" ]]; then
                     echo -e "${RED}尚未安装 Hysteria 2！${PLAIN}"
                 elif restart_service; then
                     echo -e "${GREEN}服务已重启。${PLAIN}"
                 fi
                 ;;
-            6)
+            7)
                 uninstall_hy2
                 exit 0
                 ;;
             0) exit 0 ;;
-            *) echo -e "${RED}无效输入，请输入 0-6。${PLAIN}" ;;
+            *) echo -e "${RED}无效输入，请输入 0-7。${PLAIN}" ;;
         esac
 
         read -rp "按回车键返回主菜单..." _

@@ -3,7 +3,7 @@
 # ==========================================
 # Xray-core VLESS + Vision + REALITY 一键管理脚本
 #   - 协议: VLESS + TCP + XTLS-Vision + REALITY
-#   - 快捷指令: 输入 reality 即可呼出菜单
+#   - 快捷指令: 输入 vless 即可呼出菜单
 # ==========================================
 
 # 脚本托管地址 (用于在线安装模式创建快捷指令)
@@ -23,7 +23,8 @@ CONFIG_FILE="${CONFIG_DIR}/config.json"
 META_FILE="${CONFIG_DIR}/meta.env"
 SERVICE_NAME="xray-reality"
 SERVICE_FILE="/etc/systemd/system/${SERVICE_NAME}.service"
-SHORTCUT_BIN="/usr/local/bin/reality"
+SHORTCUT_BIN="/usr/local/bin/vless"
+LEGACY_SHORTCUT_BIN="/usr/local/bin/reality"
 
 DEFAULT_SNI="learn.microsoft.com"
 
@@ -199,6 +200,56 @@ choose_sni() {
     esac
 }
 
+# 解析 SOCKS5 落地地址
+parse_socks5_url() {
+    local input="$1"
+    input=$(echo "$input" | sed -E 's/^[[:space:]]+|[[:space:]]+$//g; s|/+$||')
+
+    if [[ ! "$input" =~ ^socks5h?://(.+)$ ]]; then
+        return 1
+    fi
+
+    local rest="${BASH_REMATCH[1]}"
+    local auth_part="" host_port=""
+    local user="" pass="" host="" port=""
+
+    if [[ "$rest" == *@* ]]; then
+        auth_part="${rest%@*}"
+        host_port="${rest##*@}"
+        if [[ "$auth_part" != *:* ]]; then
+            return 1
+        fi
+        user="${auth_part%%:*}"
+        pass="${auth_part#*:}"
+    else
+        host_port="$rest"
+    fi
+
+    if [[ "$host_port" =~ ^\[([^\]]+)\]:([0-9]+)$ ]]; then
+        host="${BASH_REMATCH[1]}"
+        port="${BASH_REMATCH[2]}"
+    elif [[ "$host_port" =~ ^([^:]+):([0-9]+)$ ]]; then
+        host="${BASH_REMATCH[1]}"
+        port="${BASH_REMATCH[2]}"
+    else
+        return 1
+    fi
+
+    if [[ -z "$host" ]] || (( port < 1 || port > 65535 )); then
+        return 1
+    fi
+    if [[ "$user" =~ [\"\'\\[:space:]] ]] || [[ "$pass" =~ [\"\'\\[:space:]] ]] || [[ "$host" =~ [\"\'\\[:space:]] ]]; then
+        return 1
+    fi
+
+    PARSED_SOCKS_URL="socks5://${rest}"
+    PARSED_SOCKS_USER="$user"
+    PARSED_SOCKS_PASS="$pass"
+    PARSED_SOCKS_HOST="$host"
+    PARSED_SOCKS_PORT="$port"
+    return 0
+}
+
 # 生成 UUID
 generate_uuid() {
     local uuid
@@ -235,8 +286,64 @@ write_config() {
     local priv_key="$4"
     local pub_key="$5"
     local short_id="$6"
+    local socks_url="${7:-}"
+    local socks_user="${8:-}"
+    local socks_pass="${9:-}"
+    local socks_host="${10:-}"
+    local socks_port="${11:-}"
 
     mkdir -p "$CONFIG_DIR"
+
+    local outbounds_json
+    if [[ -n "$socks_host" && -n "$socks_port" ]]; then
+        local users_json=""
+        if [[ -n "$socks_user" ]]; then
+            users_json=$(cat <<EOF
+,
+              "users": [
+                {
+                  "user": "$socks_user",
+                  "pass": "$socks_pass"
+                }
+              ]
+EOF
+)
+        fi
+        outbounds_json=$(cat <<EOF
+  "outbounds": [
+    {
+      "tag": "socks-out",
+      "protocol": "socks",
+      "settings": {
+        "servers": [
+          {
+            "address": "$socks_host",
+            "port": $socks_port$users_json
+          }
+        ]
+      }
+    },
+    {
+      "tag": "direct",
+      "protocol": "freedom",
+      "settings": {}
+    }
+  ]
+EOF
+)
+    else
+        outbounds_json=$(cat <<EOF
+  "outbounds": [
+    {
+      "tag": "direct",
+      "protocol": "freedom",
+      "settings": {}
+    }
+  ]
+EOF
+)
+    fi
+
     cat > "$CONFIG_FILE" <<EOF
 {
   "log": {
@@ -283,13 +390,7 @@ write_config() {
       }
     }
   ],
-  "outbounds": [
-    {
-      "tag": "direct",
-      "protocol": "freedom",
-      "settings": {}
-    }
-  ]
+$outbounds_json
 }
 EOF
 
@@ -300,6 +401,11 @@ SNI="$sni"
 PRIVATE_KEY="$priv_key"
 PUBLIC_KEY="$pub_key"
 SHORT_ID="$short_id"
+SOCKS_URL="$socks_url"
+SOCKS_USER="$socks_user"
+SOCKS_PASS="$socks_pass"
+SOCKS_HOST="$socks_host"
+SOCKS_PORT="$socks_port"
 EOF
     chmod 600 "$CONFIG_FILE" "$META_FILE"
 }
@@ -364,14 +470,16 @@ open_firewall_port() {
     fi
 }
 
-# 创建快捷指令 (reality)
+# 创建快捷指令 (vless)
 create_shortcut() {
     if [[ -f "$0" && "$0" != /dev/fd/* && "$0" != /proc/self/fd/* ]]; then
         cp -f "$0" "$SHORTCUT_BIN" && chmod +x "$SHORTCUT_BIN"
-        echo -e "${GREEN}快捷指令已创建，输入 reality 即可随时调出管理菜单。${PLAIN}"
+        rm -f "$LEGACY_SHORTCUT_BIN"
+        echo -e "${GREEN}快捷指令已创建，输入 vless 即可随时调出管理菜单。${PLAIN}"
     elif curl -fsSL --max-time 15 "$SCRIPT_URL" -o "$SHORTCUT_BIN" 2>/dev/null; then
         chmod +x "$SHORTCUT_BIN"
-        echo -e "${GREEN}快捷指令已创建，输入 reality 即可随时调出管理菜单。${PLAIN}"
+        rm -f "$LEGACY_SHORTCUT_BIN"
+        echo -e "${GREEN}快捷指令已创建，输入 vless 即可随时调出管理菜单。${PLAIN}"
     fi
 }
 
@@ -422,12 +530,17 @@ install_reality() {
     show_config
 }
 
-# 加载元数据
+# 加载元数据 (兼容未配置落地字段的旧版 meta.env)
 load_meta() {
     if [[ ! -f "$META_FILE" || ! -f "$CONFIG_FILE" ]]; then
         echo -e "${RED}未检测到配置文件，请先安装！${PLAIN}"
         return 1
     fi
+    SOCKS_URL=""
+    SOCKS_USER=""
+    SOCKS_PASS=""
+    SOCKS_HOST=""
+    SOCKS_PORT=""
     # shellcheck disable=SC1090
     source "$META_FILE"
 }
@@ -436,7 +549,7 @@ load_meta() {
 show_config() {
     load_meta || return 1
 
-    local ip display_ip status_text vless_link
+    local ip display_ip status_text landing_text vless_link
     ip=$(get_ip)
     display_ip="${ip:-<服务器IP>}"
 
@@ -444,6 +557,12 @@ show_config() {
         status_text="${GREEN}运行中${PLAIN}"
     else
         status_text="${RED}未运行${PLAIN}"
+    fi
+
+    if [[ -n "$SOCKS_URL" ]]; then
+        landing_text="${GREEN}${SOCKS_URL}${PLAIN}"
+    else
+        landing_text="${YELLOW}直连 (未配置落地 IP)${PLAIN}"
     fi
 
     vless_link="vless://${UUID}@${display_ip}:${PORT}?encryption=none&flow=xtls-rprx-vision&security=reality&sni=${SNI}&fp=chrome&pbk=${PUBLIC_KEY}&sid=${SHORT_ID}&type=tcp&headerType=none#VLESS-REALITY"
@@ -460,6 +579,7 @@ show_config() {
     echo -e "Fingerprint: ${GREEN}chrome${PLAIN}"
     echo -e "PublicKey : ${GREEN}${PUBLIC_KEY}${PLAIN}"
     echo -e "ShortId   : ${GREEN}${SHORT_ID}${PLAIN}"
+    echo -e "落地出站  : ${landing_text}"
     echo -e "================================================"
     echo -e "分享链接 (导入 v2rayN / Shadowrocket / Clash 等):"
     echo -e "${YELLOW}${vless_link}${PLAIN}"
@@ -471,7 +591,8 @@ change_port() {
     load_meta || return 1
     local new_port
     new_port=$(choose_port)
-    write_config "$new_port" "$UUID" "$SNI" "$PRIVATE_KEY" "$PUBLIC_KEY" "$SHORT_ID"
+    write_config "$new_port" "$UUID" "$SNI" "$PRIVATE_KEY" "$PUBLIC_KEY" "$SHORT_ID" \
+        "$SOCKS_URL" "$SOCKS_USER" "$SOCKS_PASS" "$SOCKS_HOST" "$SOCKS_PORT"
     open_firewall_port "$new_port"
 
     if restart_service; then
@@ -485,7 +606,8 @@ change_sni() {
     load_meta || return 1
     local new_sni
     new_sni=$(choose_sni)
-    write_config "$PORT" "$UUID" "$new_sni" "$PRIVATE_KEY" "$PUBLIC_KEY" "$SHORT_ID"
+    write_config "$PORT" "$UUID" "$new_sni" "$PRIVATE_KEY" "$PUBLIC_KEY" "$SHORT_ID" \
+        "$SOCKS_URL" "$SOCKS_USER" "$SOCKS_PASS" "$SOCKS_HOST" "$SOCKS_PORT"
 
     if restart_service; then
         echo -e "${GREEN}伪装域名已修改为: $new_sni${PLAIN}"
@@ -507,9 +629,56 @@ reset_credentials() {
     new_pub="${key_pair#*|}"
     new_sid=$(generate_short_id)
 
-    write_config "$PORT" "$new_uuid" "$SNI" "$new_priv" "$new_pub" "$new_sid"
+    write_config "$PORT" "$new_uuid" "$SNI" "$new_priv" "$new_pub" "$new_sid" \
+        "$SOCKS_URL" "$SOCKS_USER" "$SOCKS_PASS" "$SOCKS_HOST" "$SOCKS_PORT"
     if restart_service; then
         echo -e "${GREEN}UUID 与 REALITY 密钥已重置！${PLAIN}"
+        show_config
+    fi
+}
+
+# 设置或清除落地 IP (SOCKS5)
+manage_landing_ip() {
+    load_meta || return 1
+
+    echo -e "\n----------------------------------------"
+    if [[ -n "$SOCKS_URL" ]]; then
+        echo -e "当前落地出站: ${GREEN}${SOCKS_URL}${PLAIN}"
+    else
+        echo -e "当前落地出站: ${YELLOW}直连 (未配置落地 IP)${PLAIN}"
+    fi
+    echo -e "----------------------------------------"
+    echo -e "请输入落地 SOCKS5 地址，例如:"
+    echo -e "  ${GREEN}socks5://user:pass@1.2.3.4:1080${PLAIN}"
+    echo -e "  ${GREEN}socks5://1.2.3.4:1080${PLAIN} (无认证)"
+    echo -e "提示: 输入 ${YELLOW}clear${PLAIN} 或 ${YELLOW}0${PLAIN} 恢复默认直连，直接回车取消。"
+
+    local input
+    read -rp "落地地址: " input
+    if [[ -z "$input" ]]; then
+        echo -e "${YELLOW}已取消修改。${PLAIN}"
+        return 0
+    fi
+
+    if [[ "$input" == "clear" || "$input" == "0" ]]; then
+        write_config "$PORT" "$UUID" "$SNI" "$PRIVATE_KEY" "$PUBLIC_KEY" "$SHORT_ID"
+        if restart_service; then
+            echo -e "${GREEN}已清除落地 IP，恢复默认直连并重启 VLESS REALITY！${PLAIN}"
+            show_config
+        fi
+        return 0
+    fi
+
+    if ! parse_socks5_url "$input"; then
+        echo -e "${RED}格式无效！请按 socks5://用户名:密码@IP:端口 或 socks5://IP:端口 格式输入。${PLAIN}"
+        return 1
+    fi
+
+    write_config "$PORT" "$UUID" "$SNI" "$PRIVATE_KEY" "$PUBLIC_KEY" "$SHORT_ID" \
+        "$PARSED_SOCKS_URL" "$PARSED_SOCKS_USER" "$PARSED_SOCKS_PASS" "$PARSED_SOCKS_HOST" "$PARSED_SOCKS_PORT"
+
+    if restart_service; then
+        echo -e "${GREEN}落地 IP 已设置为 ${PARSED_SOCKS_URL} 并自动重启 VLESS REALITY！${PLAIN}"
         show_config
     fi
 }
@@ -519,7 +688,7 @@ uninstall_reality() {
     echo -e "${YELLOW}正在卸载 Xray REALITY 服务...${PLAIN}"
     systemctl stop "$SERVICE_NAME" 2>/dev/null
     systemctl disable "$SERVICE_NAME" 2>/dev/null
-    rm -f "$SERVICE_FILE" "$SHORTCUT_BIN"
+    rm -f "$SERVICE_FILE" "$SHORTCUT_BIN" "$LEGACY_SHORTCUT_BIN"
     rm -rf "$CONFIG_DIR"
     systemctl daemon-reload
 
@@ -545,6 +714,20 @@ get_status_banner() {
     fi
 }
 
+# 读取当前落地状态用于菜单展示
+get_landing_banner() {
+    if [[ -f "$META_FILE" ]]; then
+        local SOCKS_URL=""
+        # shellcheck disable=SC1090
+        source "$META_FILE"
+        if [[ -n "$SOCKS_URL" ]]; then
+            echo -e "${GREEN}${SOCKS_URL}${PLAIN}"
+            return
+        fi
+    fi
+    echo -e "${YELLOW}直连${PLAIN}"
+}
+
 # 主菜单
 menu() {
     while true; do
@@ -553,39 +736,42 @@ menu() {
         echo -e "#   Xray VLESS + Vision + REALITY 管理脚本  #"
         echo -e "#############################################"
         echo -e " 当前状态: $(get_status_banner)"
+        echo -e " 落地出站: $(get_landing_banner)"
         echo -e "---------------------------------------------"
         echo -e " 1. 安装 / 重装 REALITY"
         echo -e " 2. 查看当前配置 / 分享链接"
         echo -e " 3. 修改端口 (支持 443 / 随机 / 自定义)"
         echo -e " 4. 修改伪装域名 (SNI)"
         echo -e " 5. 重置 UUID 与 REALITY 密钥"
-        echo -e " 6. 重启服务"
-        echo -e " 7. 卸载 REALITY"
+        echo -e " 6. 设置 / 清除落地 IP (SOCKS5)"
+        echo -e " 7. 重启服务"
+        echo -e " 8. 卸载 REALITY"
         echo -e " 0. 退出"
         echo -e "#############################################"
-        echo -e " 提示: 输入 ${GREEN}reality${PLAIN} 可随时调出此菜单"
+        echo -e " 提示: 输入 ${GREEN}vless${PLAIN} 可随时调出此菜单"
         echo -e "#############################################"
 
-        read -rp "请选择 [0-7]: " choice
+        read -rp "请选择 [0-8]: " choice
         case "$choice" in
             1) install_reality ;;
             2) show_config ;;
             3) change_port ;;
             4) change_sni ;;
             5) reset_credentials ;;
-            6)
+            6) manage_landing_ip ;;
+            7)
                 if [[ ! -f "$CONFIG_FILE" ]]; then
                     echo -e "${RED}尚未安装 REALITY 服务！${PLAIN}"
                 elif restart_service; then
                     echo -e "${GREEN}服务已重启。${PLAIN}"
                 fi
                 ;;
-            7)
+            8)
                 uninstall_reality
                 exit 0
                 ;;
             0) exit 0 ;;
-            *) echo -e "${RED}无效输入，请输入 0-7。${PLAIN}" ;;
+            *) echo -e "${RED}无效输入，请输入 0-8。${PLAIN}" ;;
         esac
 
         read -rp "按回车键返回主菜单..." _
