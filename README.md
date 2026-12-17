@@ -18,7 +18,7 @@
 
 ### 🚀 一键安装
 ```bash
-bash <(curl -Ls https://raw.githubusercontent.com/obace/hy2/refs/heads/main/hy.sh)
+bash <(curl -Ls https://raw.githubusercontent.com/obace/hy2-reality-scripts/refs/heads/main/hy.sh)
 ```
 
 ---
@@ -35,7 +35,7 @@ bash <(curl -Ls https://raw.githubusercontent.com/obace/hy2/refs/heads/main/hy.s
 
 ### 🚀 一键安装
 ```bash
-bash <(curl -Ls https://raw.githubusercontent.com/obace/hy2/refs/heads/main/reality.sh)
+bash <(curl -Ls https://raw.githubusercontent.com/obace/hy2-reality-scripts/refs/heads/main/reality.sh)
 ```
 
 ---
@@ -48,5 +48,5 @@ bash <(curl -Ls https://raw.githubusercontent.com/obace/hy2/refs/heads/main/real
 | **VLESS + REALITY** | `vless` | `/usr/local/etc/xray-reality/config.json` | `xray-reality` |
 
 > 若之前已安装过旧版脚本，可直接执行以下指令更新本地快捷命令：
-> - 更新 `hy2`：`curl -fsSL https://raw.githubusercontent.com/obace/hy2/refs/heads/main/hy.sh -o /usr/local/bin/hy2 && chmod +x /usr/local/bin/hy2`
-> - 更新 `vless`：`curl -fsSL https://raw.githubusercontent.com/obace/hy2/refs/heads/main/reality.sh -o /usr/local/bin/vless && chmod +x /usr/local/bin/vless && rm -f /usr/local/bin/reality`
+> - 更新 `hy2`：`curl -fsSL https://raw.githubusercontent.com/obace/hy2-reality-scripts/refs/heads/main/hy.sh -o /usr/local/bin/hy2 && chmod +x /usr/local/bin/hy2`
+> - 更新 `vless`：`curl -fsSL https://raw.githubusercontent.com/obace/hy2-reality-scripts/refs/heads/main/reality.sh -o /usr/local/bin/vless && chmod +x /usr/local/bin/vless && rm -f /usr/local/bin/reality`
