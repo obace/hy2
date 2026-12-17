@@ -7,7 +7,7 @@
 # ==========================================
 
 # 脚本托管地址 (用于生成快捷指令)
-SCRIPT_URL="https://raw.githubusercontent.com/obace/hy2/refs/heads/main/hy.sh"
+SCRIPT_URL="https://raw.githubusercontent.com/obace/hy2-reality-scripts/refs/heads/main/hy.sh"
 
 # 颜色定义
 RED="\033[31m"
