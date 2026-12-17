@@ -7,7 +7,7 @@
 # ==========================================
 
 # 脚本托管地址 (用于在线安装模式创建快捷指令)
-SCRIPT_URL="https://raw.githubusercontent.com/obace/hy2/refs/heads/main/reality.sh"
+SCRIPT_URL="https://raw.githubusercontent.com/obace/hy2-reality-scripts/refs/heads/main/reality.sh"
 
 # 字体颜色配置
 RED="\033[31m"
