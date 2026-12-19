@@ -26,7 +26,33 @@ SERVICE_FILE="/etc/systemd/system/${SERVICE_NAME}.service"
 SHORTCUT_BIN="/usr/local/bin/vless"
 LEGACY_SHORTCUT_BIN="/usr/local/bin/reality"
 
-DEFAULT_SNI="learn.microsoft.com"
+# 内置冷门日本学校官网 SNI 池 (均已实测支持 TLS 1.3 + HTTP/2)
+SNI_POOL=(
+    "www.oki-hs.ed.jp"
+    "www.nodai-nagano.ac.jp"
+    "www.majc.ac.jp"
+    "hakodate-otani.ac.jp"
+    "www.oojc.ac.jp"
+    "hakodate-jc.ac.jp"
+    "www.toribi.ac.jp"
+    "www.tcmn.ac.jp"
+    "nib.ac.jp"
+    "shimade.ac.jp"
+    "trinity.ac.jp"
+    "www.icmn.ac.jp"
+    "www.rcs.ac.jp"
+    "www.tiac.ac.jp"
+    "rkccs.ac.jp"
+    "core-akita.ac.jp"
+    "www.akita-beauty.ac.jp"
+    "kac.ac.jp"
+    "www.ryokuseikan.ac.jp"
+    "codo.ac.jp"
+    "www.oac.ac.jp"
+    "sci-tec.ac.jp"
+    "obs.ac.jp"
+    "laughandpeace.ac.jp"
+)
 
 # 检查是否为 Root 用户
 if [[ $EUID -ne 0 ]]; then
@@ -167,24 +193,74 @@ choose_port() {
     esac
 }
 
+# 从内置池随机获取一个可用 SNI 域名
+get_random_sni() {
+    local -a candidates=()
+    local candidate=""
+    local fallback=""
+    local checked=0
+
+    if command -v shuf >/dev/null 2>&1; then
+        mapfile -t candidates < <(shuf -e "${SNI_POOL[@]}")
+    else
+        local -a pool_copy=("${SNI_POOL[@]}")
+        local idx
+        while (( ${#pool_copy[@]} > 0 )); do
+            idx=$((RANDOM % ${#pool_copy[@]}))
+            candidates+=("${pool_copy[$idx]}")
+            unset 'pool_copy[$idx]'
+            pool_copy=("${pool_copy[@]}")
+        done
+    fi
+
+    fallback="${candidates[0]}"
+
+    if command -v curl >/dev/null 2>&1; then
+        for candidate in "${candidates[@]}"; do
+            if curl -fsSI --tlsv1.3 --http2 --max-time 3 "https://${candidate}/" >/dev/null 2>&1; then
+                echo -e "${GREEN}已随机选取并验证伪装域名: ${candidate}${PLAIN}" >&2
+                echo "$candidate"
+                return 0
+            fi
+            ((checked++))
+            if (( checked >= 3 )); then
+                break
+            fi
+        done
+    fi
+
+    echo -e "${GREEN}已随机选取伪装域名: ${fallback}${PLAIN}" >&2
+    echo "$fallback"
+}
+
 # 选择伪装 SNI 域名
 choose_sni() {
-    local choice custom_sni
+    local choice custom_sni idx i
     echo -e "\n请选择 REALITY 伪装目标域名 (SNI):" >&2
-    echo -e " 1. learn.microsoft.com (推荐)" >&2
-    echo -e " 2. www.apple.com" >&2
-    echo -e " 3. addons.mozilla.org" >&2
-    echo -e " 4. dl.google.com" >&2
-    echo -e " 5. 自定义域名" >&2
+    echo -e " 1. 随机冷门域名 (推荐，从内置 ${#SNI_POOL[@]} 个已验证 TLS 1.3 + H2 学校官网随机抽取)" >&2
+    echo -e " 2. 从内置列表手动选择" >&2
+    echo -e " 3. 自定义域名" >&2
     read -rp "请选择 [默认 1]: " choice
     choice="${choice:-1}"
 
     case "$choice" in
-        1) echo "learn.microsoft.com" ;;
-        2) echo "www.apple.com" ;;
-        3) echo "addons.mozilla.org" ;;
-        4) echo "dl.google.com" ;;
-        5)
+        1)
+            get_random_sni
+            ;;
+        2)
+            echo -e "\n内置冷门域名列表:" >&2
+            for ((i = 0; i < ${#SNI_POOL[@]}; i++)); do
+                printf " %2d. %s\n" $((i + 1)) "${SNI_POOL[$i]}" >&2
+            done
+            read -rp "请输入编号 [1-${#SNI_POOL[@]}，直接回车则随机]: " idx
+            if [[ "$idx" =~ ^[0-9]+$ ]] && (( idx >= 1 && idx <= ${#SNI_POOL[@]} )); then
+                echo "${SNI_POOL[$((idx - 1))]}"
+            else
+                echo -e "${YELLOW}未选择有效编号，改为随机选取。${PLAIN}" >&2
+                get_random_sni
+            fi
+            ;;
+        3)
             while true; do
                 read -rp "请输入支持 TLS 1.3 的域名 (无需 https://): " custom_sni
                 custom_sni=$(echo "$custom_sni" | tr -d '[:space:]')
@@ -196,7 +272,10 @@ choose_sni() {
                 fi
             done
             ;;
-        *) echo "$DEFAULT_SNI" ;;
+        *)
+            echo -e "${YELLOW}输入无效，将随机选取伪装域名。${PLAIN}" >&2
+            get_random_sni
+            ;;
     esac
 }
 
